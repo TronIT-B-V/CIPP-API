@@ -22,18 +22,23 @@ BeforeAll {
     # function reads with, and the parent is derived from that string, so the test and the function
     # agree on where the file lives on both Windows and Linux.
     $script:FakeRoot = Join-Path ([System.IO.Path]::GetTempPath()) "cipp-defidx-$([guid]::NewGuid())"
-    $script:CollectionPath = "$script:FakeRoot\Config\intuneCollection.json"
+    # Join-Path, not an interpolated backslash: the collection is written below with
+    # [System.IO.File]::WriteAllText, which takes the path literally on Linux instead of
+    # normalising '\' the way PowerShell's provider does. Building it by hand put the fixture at a
+    # filename containing backslashes while the function looked in the real directory, so every
+    # test here failed on macOS and in Linux CI.
+    $script:CollectionPath = Join-Path $script:FakeRoot 'Config/intuneCollection.json'
     New-Item -ItemType Directory -Path (Split-Path -Parent $script:CollectionPath) -Force | Out-Null
     $env:CIPPRootPath = $script:FakeRoot
 
     function Set-FakeCollection {
         param([string]$ToggleLabel = 'Toggle Setting', [string]$OnLabel = 'On')
         $Collection = @(
-            @{ id = 'setting_toggle'; displayName = $ToggleLabel; description = 'x' * 200
+            @{ id = 'setting_toggle'; displayName = $ToggleLabel; description = 'x' * 200; categoryName = 'Defender'
                 options = @(@{ id = 'setting_toggle_0'; displayName = 'Off' }, @{ id = 'setting_toggle_1'; displayName = $OnLabel })
             }
             @{ id = 'setting_plain'; displayName = 'Plain Setting'; helpText = 'y' * 200 }
-            @{ id = 'setting_multi'; displayName = 'Multi Setting'
+            @{ id = 'setting_multi'; displayName = 'Multi Setting'; categoryName = 'Defender'
                 options = @(@{ id = 'setting_multi_a'; displayName = 'Alpha' }, @{ id = 'setting_multi_b'; displayName = 'Bravo' })
             }
         )
@@ -77,6 +82,13 @@ Describe 'Get-CIPPIntuneDefinitionIndex' {
         $Index = Get-CIPPIntuneDefinitionIndex
         $Index['setting_toggle'].options['setting_toggle_1'] | Should -Be 'On'
         $Index['setting_toggle'].options['setting_toggle_0'] | Should -Be 'Off'
+    }
+
+    It 'projects categoryName with one shared string per category' {
+        $Index = Get-CIPPIntuneDefinitionIndex
+        $Index['setting_toggle'].categoryName | Should -Be 'Defender'
+        [object]::ReferenceEquals($Index['setting_toggle'].categoryName, $Index['setting_multi'].categoryName) | Should -BeTrue
+        $Index['setting_plain'].categoryName | Should -BeNullOrEmpty
     }
 
     It 'leaves options null for definitions that carry none' {

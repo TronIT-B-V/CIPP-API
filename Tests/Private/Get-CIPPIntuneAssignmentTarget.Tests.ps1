@@ -58,45 +58,79 @@ Describe 'Get-CIPPIntuneAssignmentTarget' {
                 Should -BeFalse
         }
 
-        It 'expresses all users as a group assignment on the All Users virtual group' {
-            $Result = Get-CIPPIntuneAssignmentTarget -AssignTo 'allLicensedUsers' -PolicyType 'iosManagedAppProtections'
+        # The portal offers only "Add groups", the service rejects the broad target classes, and a
+        # policy assigned to the All Users virtual group targets no user.
+        It 'refuses <AssignTo>' -ForEach @(
+            @{ AssignTo = 'allLicensedUsers' }
+            @{ AssignTo = 'AllDevices' }
+            @{ AssignTo = 'AllDevicesAndUsers' }
+        ) {
+            $Result = Get-CIPPIntuneAssignmentTarget -AssignTo $AssignTo -PolicyType 'iosManagedAppProtections'
+
+            $Result.Targets | Should -BeNullOrEmpty
+            $Result.Dropped | Should -BeNullOrEmpty
+            $Result.Equivalents.Count | Should -Be 0
+            $Result.Unsupported | Should -BeLike '*only assign app protection and app configuration policies to groups*'
+        }
+
+        It 'refuses all users on app configuration policies too' {
+            (Get-CIPPIntuneAssignmentTarget -AssignTo 'allLicensedUsers' -PolicyType 'targetedManagedAppConfigurations').Unsupported |
+                Should -Not -BeNullOrEmpty
+        }
+
+        It 'still names the virtual group, so a stale assignment to it is reported as All Users' {
+            (Get-CIPPIntuneAssignmentTarget -AssignTo 'allLicensedUsers' -PolicyType 'iosManagedAppProtections').GroupNames[$script:AllUsersGroupId] |
+                Should -Be 'All Users'
+        }
+    }
+
+    Context 'Device Preparation profiles' {
+        # Device Preparation deployments start when an assigned user signs in during OOBE, so the
+        # assignment surface is user groups only - the broad virtual targets leave the profile
+        # without an effective assignment even when Graph accepts the assign call.
+
+        It 'expresses the users half of AllDevicesAndUsers as a group assignment on the All Users virtual group' {
+            $Result = Get-CIPPIntuneAssignmentTarget -AssignTo 'AllDevicesAndUsers' -PolicyType 'DevicePrepProfile'
 
             @($Result.Targets).Count | Should -Be 1
             $Result.Targets[0].'@odata.type' | Should -Be '#microsoft.graph.groupAssignmentTarget'
             $Result.Targets[0].groupId | Should -Be $script:AllUsersGroupId
             $Result.Unsupported | Should -BeNullOrEmpty
+            $Result.Dropped | Should -Be @('All Devices')
         }
 
-        It 'names the virtual group so it is not reported as a bare GUID' {
-            $Result = Get-CIPPIntuneAssignmentTarget -AssignTo 'allLicensedUsers' -PolicyType 'iosManagedAppProtections'
-
-            $Result.GroupNames[$script:AllUsersGroupId] | Should -Be 'All Users'
-        }
-
-        It 'reports All Devices as unsupported rather than guessing an audience' {
-            $Result = Get-CIPPIntuneAssignmentTarget -AssignTo 'AllDevices' -PolicyType 'iosManagedAppProtections'
+        It 'reports All Devices as unsupported rather than writing a target that never triggers' {
+            $Result = Get-CIPPIntuneAssignmentTarget -AssignTo 'AllDevices' -PolicyType 'DevicePrepProfile'
 
             $Result.Targets | Should -BeNullOrEmpty
             $Result.Unsupported | Should -BeLike '*cannot be assigned to All Devices*'
         }
 
-        It 'keeps the users half of AllDevicesAndUsers and reports the dropped half' {
-            $Result = Get-CIPPIntuneAssignmentTarget -AssignTo 'AllDevicesAndUsers' -PolicyType 'androidManagedAppProtections'
+        It 'names the virtual group so it is not reported as a bare GUID' {
+            $Result = Get-CIPPIntuneAssignmentTarget -AssignTo 'AllDevicesAndUsers' -PolicyType 'DevicePrepProfile'
 
-            @($Result.Targets).Count | Should -Be 1
-            $Result.Targets[0].groupId | Should -Be $script:AllUsersGroupId
-            $Result.Unsupported | Should -BeNullOrEmpty
-            $Result.Dropped | Should -Be @('All Devices')
+            $Result.GroupNames[$script:AllUsersGroupId] | Should -Be 'All Users'
         }
 
-        It 'emits no allLicensedUsers or allDevices target for any option' {
-            foreach ($AssignTo in 'allLicensedUsers', 'AllDevices', 'AllDevicesAndUsers') {
-                $Result = Get-CIPPIntuneAssignmentTarget -AssignTo $AssignTo -PolicyType 'iosManagedAppProtections'
-                @($Result.Targets | ForEach-Object { $_.'@odata.type' }) |
-                    Should -Not -Contain '#microsoft.graph.allLicensedUsersAssignmentTarget'
-                @($Result.Targets | ForEach-Object { $_.'@odata.type' }) |
-                    Should -Not -Contain '#microsoft.graph.allDevicesAssignmentTarget'
-            }
+        It 'is not treated as MAM' {
+            (Get-CIPPIntuneAssignmentTarget -AssignTo 'allLicensedUsers' -PolicyType 'DevicePrepProfile').IsMam |
+                Should -BeFalse
+        }
+
+        It 'accepts allLicensedUsersAssignmentTarget as an equivalent of the All Users group' {
+            # A working All users assignment is reported back under that type, so a comparison
+            # that only accepts the group target flags it as a deviation on every run.
+            $Result = Get-CIPPIntuneAssignmentTarget -AssignTo 'allLicensedUsers' -PolicyType 'DevicePrepProfile'
+
+            $Result.Equivalents[$script:AllUsersGroupId] | Should -Be @('#microsoft.graph.allLicensedUsersAssignmentTarget')
+        }
+
+        It 'declares no equivalents when no broad target was produced' -ForEach @(
+            @{ AssignTo = 'customGroup' }
+            @{ AssignTo = 'AllDevices' }
+        ) {
+            (Get-CIPPIntuneAssignmentTarget -AssignTo $AssignTo -PolicyType 'DevicePrepProfile').Equivalents.Count |
+                Should -Be 0
         }
     }
 }
